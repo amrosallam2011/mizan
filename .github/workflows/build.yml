@@ -1,0 +1,52 @@
+name: Build APK
+on:
+  workflow_dispatch:
+  push:
+    paths: ['mizan.zip', '.github/workflows/build.yml']
+permissions:
+  contents: read
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Check secrets
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_ANON_KEY" ]; then
+            echo "::error::Add the SUPABASE_URL and SUPABASE_ANON_KEY repository secrets"; exit 1
+          fi
+      - name: Unzip project
+        run: unzip -q mizan.zip -d src
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Prepare Android project
+        working-directory: src/app
+        run: |
+          flutter create --platforms=android --org com.example --project-name mizan .
+          rm -f test/widget_test.dart
+          sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET"/>\n    <application|' android/app/src/main/AndroidManifest.xml
+          flutter pub get
+      - name: Money checks
+        working-directory: src/app
+        run: dart run tool/money_check.dart
+      - name: Build APK
+        working-directory: src/app
+        run: >
+          flutter build apk --release
+          --dart-define=SUPABASE_URL="$SUPABASE_URL"
+          --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mizan-apk
+          path: src/app/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
