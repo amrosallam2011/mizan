@@ -36,15 +36,27 @@ jobs:
           rm -f test/widget_test.dart
           sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET"/>\n    <application|' android/app/src/main/AndroidManifest.xml
           flutter pub get
+      - name: Use a Maven Central mirror
+        working-directory: src/app
+        run: |
+          M=https://maven-central.storage-download.googleapis.com/maven2/
+          TOOL="$(dirname "$(dirname "$(which flutter)")")/packages/flutter_tools/gradle/settings.gradle.kts"
+          sed -i "s|mavenCentral()|maven { url = uri(\"$M\") }\n        mavenCentral()|" "$TOOL" android/settings.gradle.kts android/build.gradle.kts
+          { printf 'pluginManagement {\n    repositories {\n        maven { url = uri("%s") }\n        google()\n        gradlePluginPortal()\n    }\n}\n' "$M"; cat "$TOOL"; } > /tmp/settings.kts
+          cp /tmp/settings.kts "$TOOL"
       - name: Money checks
         working-directory: src/app
         run: dart run tool/money_check.dart
       - name: Build APK
         working-directory: src/app
-        run: >
-          flutter build apk --release
-          --dart-define=SUPABASE_URL="$SUPABASE_URL"
-          --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY"
+        run: |
+          for attempt in 1 2 3; do
+            flutter build apk --release \
+              --dart-define=SUPABASE_URL="$SUPABASE_URL" \
+              --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY" && exit 0
+            echo "Attempt $attempt failed"; sleep 90
+          done
+          exit 1
       - uses: actions/upload-artifact@v7
         with:
           name: mizan-apk
