@@ -9,6 +9,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Unpack project zip
+        run: |
+          if [ -f pubspec.yaml ]; then exit 0; fi
+          shopt -s nullglob
+          zips=(mizan*.zip)
+          if [ ${#zips[@]} -ne 1 ]; then echo "::error::Need exactly one mizan zip, found ${#zips[@]}"; exit 1; fi
+          unzip -q "${zips[0]}" -d "$RUNNER_TEMP/unpacked"
+          cp -R "$RUNNER_TEMP/unpacked/mizan/." .
       - name: Check project files
         run: |
           missing=0
@@ -40,6 +48,14 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Unpack project zip
+        run: |
+          if [ -f pubspec.yaml ]; then exit 0; fi
+          shopt -s nullglob
+          zips=(mizan*.zip)
+          if [ ${#zips[@]} -ne 1 ]; then echo "::error::Need exactly one mizan zip, found ${#zips[@]}"; exit 1; fi
+          unzip -q "${zips[0]}" -d "$RUNNER_TEMP/unpacked"
+          cp -R "$RUNNER_TEMP/unpacked/mizan/." .
       - name: Check project files
         run: |
           missing=0
