@@ -1,64 +1,42 @@
-name: Build APK
+name: Build Mizan
 on:
-  workflow_dispatch:
   push:
-    paths: ['mizan.zip', '.github/workflows/build.yml']
-permissions:
-  contents: read
+    branches: [main]
+  workflow_dispatch:
+
 jobs:
-  apk:
+  android:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    env:
-      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-      SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
     steps:
-      - uses: actions/checkout@v6
-      - name: Check secrets
-        run: |
-          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_ANON_KEY" ]; then
-            echo "::error::Add the SUPABASE_URL and SUPABASE_ANON_KEY repository secrets"; exit 1
-          fi
-      - name: Unzip project
-        run: unzip -q mizan.zip -d src
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '17'
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with: {distribution: temurin, java-version: '17'}
       - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          cache: true
-      - name: Prepare Android project
-        working-directory: src/app
+        with: {channel: stable, cache: true}
+      - name: Generate platform folders
         run: |
-          flutter create --platforms=android --org com.example --project-name mizan .
+          flutter create . --platforms=android
           rm -f test/widget_test.dart
-          sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET"/>\n    <application|' android/app/src/main/AndroidManifest.xml
-          flutter pub get
-      - name: Use a Maven Central mirror
-        working-directory: src/app
-        run: |
-          M=https://maven-central.storage-download.googleapis.com/maven2/
-          TOOL="$(dirname "$(dirname "$(which flutter)")")/packages/flutter_tools/gradle/settings.gradle.kts"
-          sed -i "s|mavenCentral()|maven { url = uri(\"$M\") }\n        mavenCentral()|" "$TOOL" android/settings.gradle.kts android/build.gradle.kts
-          { printf 'pluginManagement {\n    repositories {\n        maven { url = uri("%s") }\n        google()\n        gradlePluginPortal()\n    }\n}\n' "$M"; cat "$TOOL"; } > /tmp/settings.kts
-          cp /tmp/settings.kts "$TOOL"
-      - name: Money checks
-        working-directory: src/app
-        run: dart run tool/money_check.dart
-      - name: Build APK
-        working-directory: src/app
-        run: |
-          for attempt in 1 2 3; do
-            flutter build apk --release \
-              --dart-define=SUPABASE_URL="$SUPABASE_URL" \
-              --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY" && exit 0
-            echo "Attempt $attempt failed"; sleep 90
-          done
-          exit 1
+      - run: flutter pub get
+      - run: dart run --enable-asserts tool/ledger_check.dart
+      - run: flutter analyze --no-fatal-infos --no-fatal-warnings
+      - run: flutter build apk --release
       - uses: actions/upload-artifact@v7
         with:
           name: mizan-apk
-          path: src/app/build/app/outputs/flutter-apk/app-release.apk
+          path: build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
+
+  ios:
+    # Unsigned compile check only; it does not produce an installable app.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with: {channel: stable, cache: true}
+      - run: |
+          flutter create . --platforms=ios
+          rm -f test/widget_test.dart
+          flutter pub get
+          flutter build ios --release --no-codesign
