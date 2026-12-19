@@ -1,72 +1,48 @@
-name: Build Mizan
+name: build
+
 on:
   push:
-    branches: [main]
-  workflow_dispatch:
+  pull_request:
 
 jobs:
-  android:
+  flutter:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - name: Unpack project zip
-        run: |
-          if [ -f pubspec.yaml ]; then exit 0; fi
-          shopt -s nullglob
-          zips=(mizan*.zip)
-          if [ ${#zips[@]} -ne 1 ]; then echo "::error::Need exactly one mizan zip, found ${#zips[@]}"; exit 1; fi
-          unzip -q "${zips[0]}" -d "$RUNNER_TEMP/unpacked"
-          cp -R "$RUNNER_TEMP/unpacked/mizan/." .
-      - name: Check project files
-        run: |
-          missing=0
-          for f in pubspec.yaml lib/main.dart lib/ledger.dart lib/store.dart tool/ledger_check.dart; do
-            if [ ! -f "$f" ]; then echo "::error::Missing $f"; missing=1; fi
-          done
-          if [ $missing -ne 0 ]; then echo "Files in this repository:"; git ls-files; exit 1; fi
-      - uses: actions/setup-java@v6
-        with: {distribution: temurin, java-version: '17'}
+      - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
-        with: {channel: stable, cache: true}
-      - name: Generate platform folders
-        run: |
-          flutter create . --platforms=android
-          rm -f test/widget_test.dart
-      - run: flutter pub get
-      - run: dart run --enable-asserts tool/ledger_check.dart
-      - run: flutter analyze --no-fatal-infos --no-fatal-warnings
-      - run: flutter build apk --release
-      - uses: actions/upload-artifact@v7
         with:
-          name: mizan-apk
-          path: build/app/outputs/flutter-apk/app-release.apk
-          if-no-files-found: error
+          channel: stable
+          cache: true
+      - name: Verify project layout
+        run: |
+          test -f pubspec.yaml || { echo "pubspec.yaml not at repo root - unzip the project into the repo root (do not commit the .zip)"; exit 1; }
+      - name: Generate platform folders (not included in the zip)
+        run: flutter create --org io.mizan --project-name mizan --platforms=android .
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test
+      - name: Build debug APK
+        run: >
+          flutter build apk --debug
+          --dart-define=SUPABASE_URL=https://example.supabase.co
+          --dart-define=SUPABASE_ANON_KEY=ci-placeholder
 
-  ios:
-    # Unsigned compile check only; it does not produce an installable app.
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: macos-latest
+  database:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PGHOST: localhost
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGDATABASE: postgres
     steps:
-      - uses: actions/checkout@v7
-      - name: Unpack project zip
-        run: |
-          if [ -f pubspec.yaml ]; then exit 0; fi
-          shopt -s nullglob
-          zips=(mizan*.zip)
-          if [ ${#zips[@]} -ne 1 ]; then echo "::error::Need exactly one mizan zip, found ${#zips[@]}"; exit 1; fi
-          unzip -q "${zips[0]}" -d "$RUNNER_TEMP/unpacked"
-          cp -R "$RUNNER_TEMP/unpacked/mizan/." .
-      - name: Check project files
-        run: |
-          missing=0
-          for f in pubspec.yaml lib/main.dart lib/ledger.dart lib/store.dart tool/ledger_check.dart; do
-            if [ ! -f "$f" ]; then echo "::error::Missing $f"; missing=1; fi
-          done
-          if [ $missing -ne 0 ]; then echo "Files in this repository:"; git ls-files; exit 1; fi
-      - uses: subosito/flutter-action@v2
-        with: {channel: stable, cache: true}
-      - run: |
-          flutter create . --platforms=ios
-          rm -f test/widget_test.dart
-          flutter pub get
-          flutter build ios --release --no-codesign
+      - uses: actions/checkout@v4
+      - name: Apply migrations and run ledger scenarios
+        run: bash supabase/tests/run.sh
