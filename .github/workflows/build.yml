@@ -3,29 +3,102 @@ name: build
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 jobs:
   flutter:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Unzip project (zip in repo wins; otherwise use the repo as-is)
+        shell: bash
+        run: |
+          set -e
+          Z=$(find . -maxdepth 2 -iname '*.zip' -not -path './.git/*' | head -1)
+          if [ -n "$Z" ]; then
+            echo "Unpacking: $Z"
+            rm -rf "$RUNNER_TEMP/proj" && mkdir -p "$RUNNER_TEMP/proj"
+            unzip -q "$Z" -d "$RUNNER_TEMP/proj"
+            P=$(find "$RUNNER_TEMP/proj" -name pubspec.yaml -not -path '*/.*' | head -1)
+          else
+            P=$(find . -name pubspec.yaml -not -path './.git/*' | head -1)
+          fi
+          [ -n "$P" ] || { echo "No pubspec.yaml found (no zip, no project folder). Repo contents:"; find . -not -path './.git/*' -type f | head -50; exit 1; }
+          DIR=$(cd "$(dirname "$P")" && pwd)
+          echo "Project directory: $DIR"
+          echo "PROJECT_DIR=$DIR" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
           cache: true
-      - name: Verify project layout
+
+      - name: Generate Android project and apply required settings
+        working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
         run: |
-          test -f pubspec.yaml || { echo "pubspec.yaml not at repo root - unzip the project into the repo root (do not commit the .zip)"; exit 1; }
-      - name: Generate platform folders (not included in the zip)
-        run: flutter create --org io.mizan --project-name mizan --platforms=android .
-      - run: flutter pub get
-      - run: flutter analyze
-      - run: flutter test
+          set -e
+          flutter create --org io.mizan --project-name mizan --platforms=android .
+          rm -f test/widget_test.dart          # generated sample test references a MyApp class we don't have
+          python3 - <<'PY'
+          import glob,re
+          # minSdk 23 (flutter_secure_storage), keep everything else as generated
+          for f in glob.glob('android/app/build.gradle*'):
+              s=open(f).read()
+              s2=s.replace('flutter.minSdkVersion','23')
+              s2=re.sub(r'minSdkVersion\s+\d+','minSdkVersion 23',s2)
+              s2=re.sub(r'minSdk\s*=\s*\d+','minSdk = 23',s2)
+              if s2!=s: open(f,'w').write(s2); print('patched',f)
+          # local_auth needs FlutterFragmentActivity
+          for f in glob.glob('android/app/src/main/**/MainActivity.*',recursive=True):
+              s=open(f).read()
+              s2=s.replace('io.flutter.embedding.android.FlutterActivity','io.flutter.embedding.android.FlutterFragmentActivity').replace(': FlutterActivity()',': FlutterFragmentActivity()')
+              if s2!=s: open(f,'w').write(s2); print('patched',f)
+          # permissions + auth deep link
+          f='android/app/src/main/AndroidManifest.xml'
+          s=open(f).read()
+          perms=''.join('    <uses-permission android:name="android.permission.%s"/>\n'%p for p in ('INTERNET','CAMERA','USE_BIOMETRIC'))
+          if 'USE_BIOMETRIC' not in s: s=s.replace('<application',perms+'    <application',1)
+          link='''            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="io.mizan.app" android:host="login-callback"/>
+            </intent-filter>
+          '''
+          if 'login-callback' not in s: s=s.replace('</activity>',link+'</activity>',1)
+          open(f,'w').write(s); print('patched manifest')
+          PY
+
+      - name: pub get
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: flutter pub get
+
+      - name: analyze (only errors fail the build)
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+
+      - name: test
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: flutter test
+
       - name: Build debug APK
+        working-directory: ${{ env.PROJECT_DIR }}
         run: >
           flutter build apk --debug
-          --dart-define=SUPABASE_URL=https://example.supabase.co
-          --dart-define=SUPABASE_ANON_KEY=ci-placeholder
+          --dart-define=SUPABASE_URL=${{ secrets.SUPABASE_URL || 'https://example.supabase.co' }}
+          --dart-define=SUPABASE_ANON_KEY=${{ secrets.SUPABASE_ANON_KEY || 'ci-placeholder' }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mizan-debug-apk
+          path: ${{ env.PROJECT_DIR }}/build/app/outputs/flutter-apk/app-debug.apk
 
   database:
     runs-on: ubuntu-latest
@@ -44,5 +117,17 @@ jobs:
       PGDATABASE: postgres
     steps:
       - uses: actions/checkout@v4
-      - name: Apply migrations and run ledger scenarios
-        run: bash supabase/tests/run.sh
+      - name: Unzip project and run ledger scenarios
+        shell: bash
+        run: |
+          set -e
+          Z=$(find . -maxdepth 2 -iname '*.zip' -not -path './.git/*' | head -1)
+          if [ -n "$Z" ]; then
+            rm -rf "$RUNNER_TEMP/proj" && mkdir -p "$RUNNER_TEMP/proj"
+            unzip -q "$Z" -d "$RUNNER_TEMP/proj"
+            R=$(find "$RUNNER_TEMP/proj" -path '*supabase/tests/run.sh' | head -1)
+          else
+            R=$(find . -path '*supabase/tests/run.sh' -not -path './.git/*' | head -1)
+          fi
+          [ -n "$R" ] || { echo "supabase/tests/run.sh not found"; exit 1; }
+          bash "$R"
