@@ -76,6 +76,12 @@ jobs:
           '''
           if 'login-callback' not in s: s=s.replace('</activity>',link+'</activity>',1)
           open(f,'w').write(s); print('patched manifest')
+          # Older plugins (e.g. flutter_timezone) compile Java as 11 but Kotlin as 1.8; Kotlin treats that as an error by default.
+          import os
+          gp='android/gradle.properties'
+          cur=open(gp).read() if os.path.exists(gp) else ''
+          if 'kotlin.jvm.target.validation.mode' not in cur:
+              open(gp,'a').write('\nkotlin.jvm.target.validation.mode=warning\n'); print('patched gradle.properties')
           PY
 
       - name: pub get
